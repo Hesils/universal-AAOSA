@@ -577,13 +577,15 @@ class _Tree:
     def __init__(self, root_id: str, children: dict[str, list[str]],
                  parents: dict[str, str], descriptions: dict[str, str],
                  tags: dict[str, dict[str, int]],
-                 first_idx: dict[str, int]):
+                 first_idx: dict[str, int],
+                 depends_on: dict[str, list[str]]):
         self.root_id = root_id
         self._children = children
         self._parents = parents
         self._descriptions = descriptions
         self._tags = tags
         self._first_idx = first_idx
+        self._depends_on = depends_on
 
     def children(self, tid: str) -> list[str]:
         # ordre d'exécution réel (premier event), fallback ordre du divider
@@ -605,6 +607,9 @@ class _Tree:
     def tags(self, tid: str) -> dict[str, int]:
         return dict(self._tags.get(tid, {}))
 
+    def depends_on(self, tid: str) -> list[str]:
+        return list(self._depends_on.get(tid, []))
+
     def walk_ids(self) -> list[str]:
         """DFS préordre depuis la racine (ordre d'exécution)."""
         out: list[str] = []
@@ -621,6 +626,7 @@ def _build_tree(events: list[ClaimEvent], session_meta: SessionMeta | None) -> _
     parents: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     tags: dict[str, dict[str, int]] = {}
+    depends_on: dict[str, list[str]] = {}
     first_idx: dict[str, int] = {}
     for i, e in enumerate(events):
         first_idx.setdefault(e.task_id, i)
@@ -630,6 +636,7 @@ def _build_tree(events: list[ClaimEvent], session_meta: SessionMeta | None) -> _
                 parents[st.id] = e.task_id
                 descriptions[st.id] = st.description
                 tags[st.id] = dict(st.required_tags)
+                depends_on[st.id] = list(st.depends_on)
 
     if session_meta is not None and session_meta.tasks:
         root_id = session_meta.tasks[0].id
@@ -645,7 +652,7 @@ def _build_tree(events: list[ClaimEvent], session_meta: SessionMeta | None) -> _
         tags[root_id] = dict(session_meta.tasks[0].required_tags)
     else:
         root_id = next((tid for tid in first_idx if tid not in parents), "task")
-    return _Tree(root_id, children, parents, descriptions, tags, first_idx)
+    return _Tree(root_id, children, parents, descriptions, tags, first_idx, depends_on)
 
 
 def _task_branches(tree: _Tree) -> list[TaskBranch]:
@@ -788,6 +795,15 @@ def _walk(tid: str, entry_anchor: str, tree: "_Tree", runs: dict[str, "_TaskRun"
             nodes_active.append(_nid("agent", tid, winner))
         if pi == 1:
             fan.append((dgid, did, "transient"))   # loop-back diag→dispatch allumé au retry
+        if pi == 0:
+            # flux de données inter-sœurs : l'output de chaque dépendance satisfaite
+            # « descend » vers ce dispatch au moment où le consommateur est dispatché.
+            # Même calcul que le builder nodes/edges (exit(dep) → dispatch, transient).
+            for dep in tree.depends_on(tid):
+                if _has_result(dep, runs):
+                    ex = _exit_node(dep, runs)
+                    if ex is not None:
+                        fan.append((ex, did, "transient"))
         steps.append(GraphStep(milestone_type="dispatch", label=f"DISPATCH{suffix}", sub_task_id=tid,
                                pass_index=pi, active_nodes=nodes_active, active_edges=acc.snapshot(fan),
                                winner_agent_id=winner, outcome=p.outcome, detail=detail))

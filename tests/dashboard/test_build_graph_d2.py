@@ -63,6 +63,49 @@ def _multi_sink_with_intermediate_events():
     ]
 
 
+class TestDependencyEdgeActivation:
+    """L'arête de dépendance exit(dep) -> dispatch(consommateur) doit s'allumer
+    au jalon DISPATCH du consommateur (le flux de données inter-sous-tâches descend)."""
+
+    def test_dep_edge_active_at_consumer_dispatch_single_sink(self):
+        graph = build_graph(_single_sink_chain_events(), _meta())
+        # s2 (fix) dépend de s1 (investigate) ; exit(s1) = evaluator:s1
+        dispatch_s2 = next(s for s in graph.steps
+                           if s.milestone_type == "dispatch" and s.sub_task_id == "s2")
+        pairs = {(e.from_node, e.to) for e in dispatch_s2.active_edges}
+        assert ("evaluator:s1", "dispatch:s2") in pairs
+
+    def test_dep_edge_is_transient(self):
+        graph = build_graph(_single_sink_chain_events(), _meta())
+        dispatch_s2 = next(s for s in graph.steps
+                           if s.milestone_type == "dispatch" and s.sub_task_id == "s2")
+        dep_edge = next(e for e in dispatch_s2.active_edges
+                        if e.from_node == "evaluator:s1" and e.to == "dispatch:s2")
+        assert dep_edge.flow == "transient"
+
+    def test_no_dep_edge_at_independent_dispatch(self):
+        graph = build_graph(_single_sink_chain_events(), _meta())
+        # s1 (investigate) n'a pas de dépendance -> aucune arête de dépendance entrante
+        dispatch_s1 = next(s for s in graph.steps
+                           if s.milestone_type == "dispatch" and s.sub_task_id == "s1")
+        froms = {e.from_node for e in dispatch_s1.active_edges if e.to == "dispatch:s1"}
+        assert "evaluator:s1" not in froms
+        assert not any(e.to == "dispatch:s1" and e.from_node.startswith("evaluator:")
+                       for e in dispatch_s1.active_edges)
+
+    def test_dep_edge_active_at_consumer_dispatch_multi_sink(self):
+        graph = build_graph(_multi_sink_with_intermediate_events(), _meta())
+        # s2 (analyze) dépend de s1 (investigate) ; s3 (check) est indépendant
+        dispatch_s2 = next(s for s in graph.steps
+                           if s.milestone_type == "dispatch" and s.sub_task_id == "s2")
+        pairs = {(e.from_node, e.to) for e in dispatch_s2.active_edges}
+        assert ("evaluator:s1", "dispatch:s2") in pairs
+        dispatch_s3 = next(s for s in graph.steps
+                           if s.milestone_type == "dispatch" and s.sub_task_id == "s3")
+        assert not any(e.to == "dispatch:s3" and e.from_node.startswith("evaluator:")
+                       for e in dispatch_s3.active_edges)
+
+
 class TestSingleSinkCourtCircuit:
     def test_no_aggregator_node(self):
         graph = build_graph(_single_sink_chain_events(), _meta())
